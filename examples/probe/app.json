@@ -1,0 +1,122 @@
+{
+ "schema": "vibe-app/1",
+ "id": "probe",
+ "name": "Probe",
+ "version": "0.1.0",
+ "description": "Test-only app for runner guards.",
+ "kind": "c",
+ "binary": "probe",
+ "actions": [
+  {
+   "name": "echo",
+   "title": "Echo a string",
+   "params": [
+    {
+     "name": "text",
+     "type": "str",
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "sleep",
+   "title": "Sleep for ms milliseconds",
+   "params": [
+    {
+     "name": "ms",
+     "type": "int",
+     "min": 0,
+     "max": 600000,
+     "default": 100
+    }
+   ]
+  },
+  {
+   "name": "spin",
+   "title": "Busy loop for ms milliseconds",
+   "params": [
+    {
+     "name": "ms",
+     "type": "int",
+     "min": 0,
+     "max": 600000,
+     "default": 100
+    }
+   ]
+  },
+  {
+   "name": "alloc",
+   "title": "Allocate and touch mb megabytes",
+   "params": [
+    {
+     "name": "mb",
+     "type": "int",
+     "min": 1,
+     "max": 8192,
+     "default": 1
+    }
+   ]
+  },
+  {
+   "name": "datadir",
+   "title": "Read/write marker in VIBE_DATA_DIR",
+   "params": [
+    {
+     "name": "write",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "value",
+     "type": "str",
+     "default": "none"
+    }
+   ]
+  },
+  {
+   "name": "getenv",
+   "title": "Read an environment variable",
+   "params": [
+    {
+     "name": "name",
+     "type": "str",
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "big",
+   "title": "Return a string of kb kilobytes",
+   "params": [
+    {
+     "name": "kb",
+     "type": "int",
+     "min": 1,
+     "max": 900,
+     "default": 1
+    }
+   ]
+  },
+  {
+   "name": "crash",
+   "title": "abort()",
+   "params": []
+  },
+  {
+   "name": "fail",
+   "title": "Return an error",
+   "params": []
+  }
+ ],
+ "source": "main.c",
+ "limits": {
+  "timeout_ms": 1500,
+  "max_mem_mb": 64,
+  "max_output_kb": 256
+ },
+ "ui": {
+  "title": "Probe",
+  "default_action": "echo"
+ },
+ "data_dir": "probe"
+}

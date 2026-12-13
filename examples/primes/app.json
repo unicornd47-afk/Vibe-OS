@@ -1,0 +1,80 @@
+{
+ "schema": "vibe-app/1",
+ "id": "primes",
+ "name": "Prime Numbers",
+ "version": "1.0.0",
+ "description": "Primality test, prime lists, n-th prime and factorization (64-bit exact).",
+ "kind": "c",
+ "binary": "primes",
+ "actions": [
+  {
+   "name": "is_prime",
+   "title": "Test whether n is prime (deterministic, 64-bit)",
+   "params": [
+    {
+     "name": "n",
+     "type": "int",
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "list_primes",
+   "title": "List primes up to a limit",
+   "params": [
+    {
+     "name": "limit",
+     "type": "int",
+     "min": 2,
+     "max": 20000000,
+     "default": 100
+    },
+    {
+     "name": "show",
+     "type": "int",
+     "min": 1,
+     "max": 1000,
+     "default": 50
+    }
+   ]
+  },
+  {
+   "name": "nth_prime",
+   "title": "Find the n-th prime",
+   "params": [
+    {
+     "name": "n",
+     "type": "int",
+     "required": true,
+     "min": 1,
+     "max": 1000000,
+     "default": 1000
+    }
+   ]
+  },
+  {
+   "name": "factorize",
+   "title": "Prime factorization of n",
+   "params": [
+    {
+     "name": "n",
+     "type": "int",
+     "required": true,
+     "min": 2,
+     "default": 360
+    }
+   ]
+  }
+ ],
+ "source": "main.c",
+ "limits": {
+  "timeout_ms": 5000,
+  "max_mem_mb": 64,
+  "max_output_kb": 256
+ },
+ "ui": {
+  "title": "Prime Numbers",
+  "default_action": "is_prime"
+ },
+ "data_dir": "primes"
+}
