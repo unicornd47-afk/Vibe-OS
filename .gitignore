@@ -12,3 +12,5 @@ zig-cache/
 # example binaries built by build.sh land outside the repo; never commit binaries
 examples/*/primes
 examples/*/probe
+examples/*/calculator
+examples/*/shader

@@ -55,7 +55,7 @@ def is_prime_ref(n):
 
 class T1Discovery(unittest.TestCase):
     def test_apps_discovered(self):
-        self.assertEqual(sorted(REG.apps), ["primes", "probe", "probe2"])
+        self.assertEqual(sorted(REG.apps), ["calculator", "primes", "probe", "probe2", "shader"])
         self.assertEqual(REG.errors, {})
 
     def test_binary_manifest_matches_app_json(self):
@@ -142,6 +142,63 @@ class T2Primes(unittest.TestCase):
 
     def test_declared_range_rejected_before_spawn(self):
         r = self.call("nth_prime", n=0); self.assertFalse(r["ok"]); self.assertEqual(r["status"], 400); self.assertNotIn("runtime_ms", r)
+
+
+class T2Calculator(unittest.TestCase):
+    def call(self, action, **args):
+        return REG.call("calculator", action, args)
+
+    def test_add_sub_mul(self):
+        r = self.call("add", a=17, b=25); self.assertTrue(r["ok"], r); self.assertEqual(r["result"]["sum"], 42)
+        self.assertEqual(self.call("add")["result"]["sum"], 5)
+        self.assertEqual(self.call("sub")["result"]["difference"], 6)
+        self.assertEqual(self.call("sub", a=2, b=10)["result"]["difference"], -8)
+        self.assertEqual(self.call("mul", a=6, b=7)["result"]["product"], 42)
+        self.assertEqual(self.call("mul", a=-3, b=14)["result"]["product"], -42)
+
+    def test_div_mod(self):
+        r = self.call("div"); self.assertEqual((r["result"]["quotient"], r["result"]["remainder"]), (14, 2))
+        self.assertAlmostEqual(r["result"]["decimal"], 100 / 7)
+        r = self.call("div", b=0); self.assertFalse(r["ok"]); self.assertIn("division by zero", r["error"])
+        self.assertEqual(self.call("mod", a=100, b=7)["result"]["remainder"], 2)
+        r = self.call("mod", b=0); self.assertFalse(r["ok"]); self.assertIn("division by zero", r["error"])
+
+    def test_pow_sqrt(self):
+        self.assertEqual(self.call("pow", b=2, e=10)["result"]["power"], 1024)
+        self.assertEqual(self.call("pow", b=-2, e=9)["result"]["power"], -512)
+        r = self.call("pow", b=2, e=63); self.assertFalse(r["ok"]); self.assertIn("overflows", r["error"])
+        self.assertEqual(self.call("sqrt", x=10000)["result"]["sqrt"], 100)
+        self.assertTrue(self.call("sqrt", x=10000)["result"]["exact"])
+        self.assertEqual(self.call("sqrt", x=2)["result"]["sqrt"], 1)
+        self.assertFalse(self.call("sqrt", x=2)["result"]["exact"])
+
+    def test_declared_range_rejected(self):
+        r = self.call("pow", b=2, e=64); self.assertFalse(r["ok"]); self.assertEqual(r["status"], 400)
+        r = self.call("sqrt", x=-1); self.assertFalse(r["ok"]); self.assertEqual(r["status"], 400)
+
+
+class T2Shader(unittest.TestCase):
+    def call(self, action, **args):
+        return REG.call("shader", action, args)
+
+    def test_sphere_art(self):
+        r = self.call("sphere", rows=12, cols=32)
+        self.assertTrue(r["ok"], r)
+        art = r["result"]["art"]
+        lines = art.split("\n")
+        self.assertEqual(len(lines), 12, art)
+        self.assertTrue(all(len(l) == 32 for l in lines), art)
+        self.assertEqual(r["ui"]["blocks"][1]["type"], "text")
+        self.assertTrue(any(ch != " " for ch in art))
+
+    def test_plasma_art(self):
+        r = self.call("plasma", rows=12, cols=30, seed=7)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(r["result"]["art"].split("\n")), 12)
+
+    def test_declared_range_rejected(self):
+        self.assertEqual(self.call("sphere", rows=5)["status"], 400)
+        self.assertEqual(self.call("plasma", cols=10)["status"], 400)
 
 
 class T3Inputs(unittest.TestCase):
@@ -254,7 +311,7 @@ class T5Glue(unittest.TestCase):
 
     def test_api_list_and_manifest(self):
         s, b = self.req("GET", "/api/c-apps"); d = json.loads(b)
-        self.assertEqual((s, sorted(a["id"] for a in d["apps"])), (200, ["primes", "probe", "probe2"]))
+        self.assertEqual((s, sorted(a["id"] for a in d["apps"])), (200, ["calculator", "primes", "probe", "probe2", "shader"]))
         s, b = self.req("GET", "/api/c-apps/primes"); self.assertEqual((s, json.loads(b)["name"]), (200, "Prime Numbers"))
         self.assertEqual(self.req("GET", "/api/c-apps/nope")[0], 404)
 
@@ -283,7 +340,7 @@ class T5Glue(unittest.TestCase):
         self.assertEqual(json.loads(fn(action="is_prime", args={"n": 13}))["result"]["is_prime"], True)
         self.assertEqual(json.loads(fn(action="is_prime", args='{"n": 15}'))["result"]["is_prime"], False)
         self.assertFalse(json.loads(fn(action="x", args={}))["ok"])
-        self.assertEqual(len(json.loads(tools["capp_list"][0]())["apps"]), 3)
+        self.assertEqual(len(json.loads(tools["capp_list"][0]())["apps"]), 5)
 
 
 if __name__ == "__main__":

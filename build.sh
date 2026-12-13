@@ -12,7 +12,7 @@ elif [ -x "$ZIG" ]; then
   CC="$ZIG cc -static -target x86_64-linux-musl"
   export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-${TMPDIR:-/tmp}/vibe-zig-cache} ZIG_LOCAL_CACHE_DIR=${ZIG_LOCAL_CACHE_DIR:-${TMPDIR:-/tmp}/vibe-zig-cache}
 else CC=$(command -v gcc || command -v cc); fi
-for id in primes probe; do
+for id in primes probe calculator shader; do
   mkdir -p "$OUT/$id"
   cp "$HERE/examples/$id/main.c" "$OUT/$id/main.c"
   $CC $OPT -I "$HERE/sdk" "$OUT/$id/main.c" -o "$OUT/$id/$id" -lm

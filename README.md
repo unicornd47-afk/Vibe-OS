@@ -25,7 +25,7 @@ details and methodology in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 | compile `-Os -s`, warm zig cache | 728-730 ms |
 | `is_prime` call, direct process spawn (median of 200) | 0.149 ms |
 | `is_prime` call through `vibe_runner` guards (median of 200) | 3.814 ms |
-| SDK test suite | 26/26 pass |
+| SDK test suite | 33/33 pass |
 | integration check against copies of the production agent + app server | 17/17 pass |
 | `swarm-linux` (GUI) `cargo test` incl. 6 new vibe-app/1 tests | 141/141 pass |
 
@@ -36,7 +36,7 @@ details and methodology in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
     python3 sdk/vibe_runner.py register /tmp/vibe-apps/primes
     python3 sdk/vibe_runner.py call --root /tmp/vibe-apps primes is_prime --args '{"n": 97}'
     python3 sdk/vibe_runner.py serve --root /tmp/vibe-apps --port 18090     # demo UI on 127.0.0.1:18090
-    python3 tests/test_vibe_sdk.py -v                                      # 26 tests
+    python3 tests/test_vibe_sdk.py -v                                      # 33 tests
 
 A minimal app:
 
@@ -59,17 +59,19 @@ A minimal app:
 | path | contents |
 |---|---|
 | `sdk/` | `vibe_app.h` (C99 single header), `vibe_runner.py` (stdlib-only registry, guarded runner, HTTP router, agent tools, CLI), `app.schema.json`, `PROMPT_TEMPLATE.md` |
-| `examples/primes/` | reference app: primality, prime list, n-th prime, factorization |
+| `examples/primes/` | reference app: primality, prime list, n-th prime, factorization (default action: list primes, is_prime prefilled with n=97) |
+| `examples/calculator/` | exact 64-bit arithmetic: add, subtract, multiply, divide (quotient + remainder + decimal), modulo, power, integer square root - every action runs with defaults |
+| `examples/shader/` | tiny software renderer: ray-traced sphere and sinus plasma as ASCII art |
 | `examples/probe/` | test-only app used by the guard tests (sleep, spin, alloc, data dir, crash, ...) |
 | `integration/` | `integration_patch.py` (exact anchored hunks for the agent + app server), `rollout-c-sdk.sh`, `rollback-c-sdk.sh`, `INTEGRATION.md` |
 | `gui/` | `swarm-linux-f12-capp.patch` (native F12 rendering, Build 25), swap / rollback scripts, `README.md` |
-| `tests/` | `test_vibe_sdk.py` (26 unit + end-to-end tests), `integration_check.py` |
+| `tests/` | `test_vibe_sdk.py` (33 unit + end-to-end tests), `integration_check.py` |
 | `bench/` | `bench.py` (latency), `compile_bench.sh` (compile time and size) |
 | `docs/` | [ARCHITECTURE](docs/ARCHITECTURE.md), [SDK_REFERENCE](docs/SDK_REFERENCE.md), [FALLBACK_AND_RECOVERY](docs/FALLBACK_AND_RECOVERY.md), [BENCHMARKS](docs/BENCHMARKS.md) |
 
 ## Status
 
-- SDK, examples and tests: complete, 26/26 tests pass.
+- SDK, examples and tests: complete, 33/33 tests pass.
 - Integration into the Vibe OS agent and app server: applied with backups and a tested rollback script; takes effect when
   those services restart.
 - Native F12 rendering: GUI Build 25 built and tested (141/141), staged next to Build 24 with swap and rollback scripts.

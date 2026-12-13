@@ -1,0 +1,132 @@
+{
+ "schema": "vibe-app/1",
+ "id": "calculator",
+ "name": "Calculator",
+ "version": "1.0.0",
+ "description": "Exact 64-bit arithmetic: add, subtract, multiply, divide (quotient + remainder + decimal), modulo, power, integer square root.",
+ "kind": "c",
+ "binary": "calculator",
+ "actions": [
+  {
+   "name": "add",
+   "title": "a + b (exact)",
+   "params": [
+    {
+     "name": "a",
+     "type": "int",
+     "default": 2
+    },
+    {
+     "name": "b",
+     "type": "int",
+     "default": 3
+    }
+   ]
+  },
+  {
+   "name": "sub",
+   "title": "a - b (exact)",
+   "params": [
+    {
+     "name": "a",
+     "type": "int",
+     "default": 10
+    },
+    {
+     "name": "b",
+     "type": "int",
+     "default": 4
+    }
+   ]
+  },
+  {
+   "name": "mul",
+   "title": "a * b (exact)",
+   "params": [
+    {
+     "name": "a",
+     "type": "int",
+     "default": 6
+    },
+    {
+     "name": "b",
+     "type": "int",
+     "default": 7
+    }
+   ]
+  },
+  {
+   "name": "div",
+   "title": "a / b: quotient, remainder and decimal value",
+   "params": [
+    {
+     "name": "a",
+     "type": "int",
+     "default": 100
+    },
+    {
+     "name": "b",
+     "type": "int",
+     "default": 7
+    }
+   ]
+  },
+  {
+   "name": "mod",
+   "title": "a mod b (remainder)",
+   "params": [
+    {
+     "name": "a",
+     "type": "int",
+     "default": 100
+    },
+    {
+     "name": "b",
+     "type": "int",
+     "default": 7
+    }
+   ]
+  },
+  {
+   "name": "pow",
+   "title": "b^e (exact, e <= 63)",
+   "params": [
+    {
+     "name": "b",
+     "type": "int",
+     "default": 2
+    },
+    {
+     "name": "e",
+     "type": "int",
+     "min": 0,
+     "max": 63,
+     "default": 8
+    }
+   ]
+  },
+  {
+   "name": "sqrt",
+   "title": "floor(sqrt(x))",
+   "params": [
+    {
+     "name": "x",
+     "type": "int",
+     "min": 0,
+     "default": 2
+    }
+   ]
+  }
+ ],
+ "source": "main.c",
+ "limits": {
+  "timeout_ms": 5000,
+  "max_mem_mb": 64,
+  "max_output_kb": 256
+ },
+ "ui": {
+  "title": "Calculator",
+  "default_action": "add"
+ },
+ "data_dir": "calculator"
+}
