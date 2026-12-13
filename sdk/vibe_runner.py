@@ -436,8 +436,39 @@ fetch('/api/c-apps/'+encodeURIComponent(APP_ID)).then(r=>r.json()).then(m=>{APP=
 <\/script></body></html>"""
 
 
-def render_page(app_id):
-    return PAGE.replace("__APP_ID__", json.dumps(app_id).replace("</", "<\\/")).encode("utf-8")
+def _param_txt(p):
+    t = "%s: %s" % (p.get("name"), p.get("type"))
+    if p.get("min") is not None and p.get("max") is not None:
+        t += "[%s..%s]" % (p["min"], p["max"])
+    elif p.get("min") is not None:
+        t += "[%s..]" % p["min"]
+    elif p.get("max") is not None:
+        t += "[..%s]" % p["max"]
+    if p.get("default") is not None:
+        t += "=%s" % p["default"]
+    if p.get("required"):
+        t += " (required)"
+    return t
+
+
+def render_page(app_id, manifest=None):
+    page = PAGE.replace("__APP_ID__", json.dumps(app_id).replace("</", "<\\/"))
+    if manifest:
+        # static reference block: real browsers hide it (JS is enabled), the F10 text
+        # renderer on the device shows it, so the app page is readable there too
+        lines = [manifest.get("name") or app_id, "v%s" % manifest.get("version", "?"),
+                 manifest.get("description", "")]
+        lines.append("")
+        lines.append("Actions (run them natively from the F12 Apps window on the device):")
+        for a in manifest.get("actions", []):
+            params = ", ".join(_param_txt(p) for p in a.get("params", []))
+            lines.append("")
+            lines.append("- %s - %s" % (a.get("name"), a.get("title", "")))
+            if params:
+                lines.append("    %s" % params)
+        static = "<noscript><pre>%s</pre></noscript>" % _esc("\n".join(lines))
+        page = page.replace('<div id="sel"></div>', static + '<div id="sel"></div>')
+    return page.encode("utf-8")
 
 
 def _json(status, obj):
@@ -478,7 +509,7 @@ def handle_request(reg, method, path, body=b""):
     if m and method == "GET":
         if m.group(1) not in reg.apps: reg.scan()
         if m.group(1) in reg.apps:
-            return 200, "text/html; charset=utf-8", render_page(m.group(1))
+            return 200, "text/html; charset=utf-8", render_page(m.group(1), reg.apps[m.group(1)].public())
         return 404, "text/plain", b"unknown app"
     return None
 

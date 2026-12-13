@@ -12,6 +12,23 @@ Apps without the `"schema": "vibe-app/1"` marker (legacy C, Python and web apps)
 
 License: **MIT License** (see [LICENSE](LICENSE)).
 
+## Preview
+
+Vibe OS boots from a single ISO into an offline framebuffer desktop. Screenshots below are from real runs
+(device and QEMU boot test of the built ISO, 2026-12-13).
+
+| | |
+|---|---|
+| ![Swarm desktop](docs/images/gui-desktop.png) | ![Boot menu](docs/images/boot-grub.png) |
+| *Swarm desktop on the framebuffer* | *UEFI boot menu of the live ISO* |
+| ![App server index](docs/images/apps-index.png) | ![Self-talk feed](docs/images/selftalk-feed.png) |
+| *App server index (F10 browser view)* | *Live self-talk feed of the swarm* |
+| ![Primes app](docs/images/primes-app.png) | ![Kernel boot](docs/images/boot-boot.png) |
+| *primes - C app with auto-rendered UI* | *Live system starting in QEMU* |
+
+Booting, building the ISO and shutting down: [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
+[docs/BUILD_ISO.md](docs/BUILD_ISO.md).
+
 ## Measured highlights
 
 All numbers come from real runs on the test host (Intel Core i5-13500H, 16 threads, 16 GiB RAM, zig 0.13.0 static musl);
@@ -67,7 +84,16 @@ A minimal app:
 | `gui/` | `swarm-linux-f12-capp.patch` (native F12 rendering, Build 25), swap / rollback scripts, `README.md` |
 | `tests/` | `test_vibe_sdk.py` (33 unit + end-to-end tests), `integration_check.py` |
 | `bench/` | `bench.py` (latency), `compile_bench.sh` (compile time and size) |
-| `docs/` | [ARCHITECTURE](docs/ARCHITECTURE.md), [SDK_REFERENCE](docs/SDK_REFERENCE.md), [FALLBACK_AND_RECOVERY](docs/FALLBACK_AND_RECOVERY.md), [BENCHMARKS](docs/BENCHMARKS.md) |
+| `docs/` | [ARCHITECTURE](docs/ARCHITECTURE.md), [SDK_REFERENCE](docs/SDK_REFERENCE.md), [FALLBACK_AND_RECOVERY](docs/FALLBACK_AND_RECOVERY.md), [BENCHMARKS](docs/BENCHMARKS.md), [USER_GUIDE](docs/USER_GUIDE.md), [BUILD_ISO](docs/BUILD_ISO.md) |
+| `iso/` | bootable UEFI live ISO pipeline: squashfs + dracut (`10-prepare-root.sh`, `11-initrd-only.sh`), ISO assembly (`20-make-iso.sh`), verification (`30-verify-iso.sh`), `fatput.py` (ESP writer, no mtools), `qboot.py`/`qsnap.py` (QEMU boot test with screenshots and clean poweroff), `grub.cfg`, `README.md` |
+
+## The live ISO
+
+The installed Vibe OS system can be turned into a bootable, fully offline live ISO (~24.2 GB, dominated by the
+quantized 22 GB model; the system itself is ~1 GB). GRUB boots the kernel from the CD, the squashfs overlay runs
+entirely in RAM and nothing is written to the host machine. Shutting down: `/shutdown` in the F9 chat,
+`sudo systemctl poweroff` (no password), or Ctrl+Alt+Del - all verified on the QEMU boot test.
+See [docs/BUILD_ISO.md](docs/BUILD_ISO.md).
 
 ## Status
 
@@ -75,6 +101,8 @@ A minimal app:
 - Integration into the Vibe OS agent and app server: applied with backups and a tested rollback script; takes effect when
   those services restart.
 - Native F12 rendering: GUI Build 25 built and tested (141/141), staged next to Build 24 with swap and rollback scripts.
+- Live ISO: built and boot-verified in QEMU (UEFI boot menu, kernel + systemd boot, GUI, clean poweroff); the build
+  pipeline ships in `iso/`.
 
 Scope note: the runtime guards (timeouts, rlimits, output caps, scrubbed environment) contain mistakes in generated code;
 they are not a sandbox against hostile code. See [docs/FALLBACK_AND_RECOVERY.md](docs/FALLBACK_AND_RECOVERY.md).
