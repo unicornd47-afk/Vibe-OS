@@ -1,0 +1,839 @@
+--- a/src/apps.rs
++++ b/src/apps.rs
+@@ -3,6 +3,10 @@
+ //! agent editor, a safe short-timeout runner and the agent edit request
+ //! through the 30B bridge (/v1/chat/completions, "/edit <app> <part>: ...").
+ //! Pure std, no shell: arguments are split here and passed as argv.
++//! vibe-app/1 C micro-apps (app.json "schema": "vibe-app/1") are called as
++//! '<binary> --vibe-call <action> --args <json>' and their JSON reply
++//! ('result' + 'ui' blocks) is rendered as native lines; anything else
++//! (no schema, non-JSON or broken output) falls back to the plain runner.
+ 
+ use std::io::Read;
+ use std::path::{Path, PathBuf};
+@@ -56,9 +60,19 @@
+     pub build_s: String,
+     /// a background service of this app is running (never auto-run it)
+     pub daemon: bool,
++    /// app.json declares "schema": "vibe-app/1" with a valid action list
++    pub capp: Option<CApp>,
+ }
+ 
+ impl AppInfo {
++    /// kind label for lists / badges ("static ELF, vibe-app/1" for C micro-apps)
++    pub fn label(&self) -> String {
++        match &self.capp {
++            Some(_) => format!("{}, {CAPP_SCHEMA}", self.kind.label()),
++            None => self.kind.label().to_string(),
++        }
++    }
++
+     pub fn location(&self) -> String {
+         match (&self.url, &self.entry) {
+             (Some(u), _) => u.clone(),
+@@ -116,6 +130,15 @@
+         _ => return None,
+     };
+     let meta_entry = meta.as_ref().and_then(|m| json_field(m, "entry")).and_then(|e| inside(dir, &e));
++    // vibe-app/1 manifests name the binary relative to the app folder
++    let meta_entry = meta_entry.or_else(|| {
++        let b = meta.as_ref().and_then(|m| json_field(m, "binary"))?;
++        if b.contains('/') || !valid_name(&b) {
++            return None;
++        }
++        let p = dir.join(&b);
++        p.is_file().then(|| inside(dir, &p.to_string_lossy())).flatten()
++    });
+     let (entry, source) = match kind {
+         AppKind::Native => (
+             meta_entry.or_else(|| has(&name).then(|| dir.join(&name))),
+@@ -141,6 +164,7 @@
+         .map(|p| p.trim_end_matches(".0").to_string())
+         .map(|p| Path::new(&format!("/proc/{p}")).exists() && dir.join("pid").exists())
+         .unwrap_or(false);
++    let capp = if kind == AppKind::Native { meta.as_ref().and_then(parse_capp) } else { None };
+     Some(AppInfo {
+         name,
+         kind,
+@@ -151,6 +175,7 @@
+         built: meta.as_ref().and_then(|m| json_field(m, "built")).unwrap_or_default(),
+         build_s: meta.as_ref().and_then(|m| json_field(m, "build_s")).unwrap_or_default(),
+         daemon,
++        capp,
+     })
+ }
+ 
+@@ -693,6 +718,314 @@
+     lines
+ }
+ 
++// ---------------------------------------------------------------- vibe-app/1
++
++/// manifest schema of the C micro-app SDK (vibe_app.h / vibe_runner.py)
++pub const CAPP_SCHEMA: &str = "vibe-app/1";
++const CAPP_TABLE_ROWS: usize = 200;
++const CAPP_COL_MAX: usize = 28;
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct CParam {
++    pub name: String,
++    pub ty: String,
++    pub required: bool,
++    /// default as a compact JSON literal
++    pub default: Option<String>,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct CAction {
++    pub name: String,
++    pub title: String,
++    pub params: Vec<CParam>,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct CApp {
++    pub actions: Vec<CAction>,
++    pub default_action: String,
++}
++
++impl CApp {
++    pub fn action(&self, name: &str) -> Option<&CAction> {
++        self.actions.iter().find(|a| a.name == name)
++    }
++}
++
++impl CAction {
++    /// {"p":default,...} of all params that have a default
++    pub fn defaults_json(&self) -> String {
++        let kv: Vec<(String, String)> = self.params.iter().filter_map(|p| Some((p.name.clone(), p.default.clone()?))).collect();
++        obj_json(&kv)
++    }
++    /// "is_prime(n:int!)" - '!' = required
++    pub fn signature(&self) -> String {
++        let ps: Vec<String> = self
++            .params
++            .iter()
++            .map(|p| {
++                let mut s = format!("{}:{}", p.name, p.ty);
++                if let Some(d) = &p.default {
++                    s.push('=');
++                    s.push_str(d);
++                }
++                if p.required {
++                    s.push('!');
++                }
++                s
++            })
++            .collect();
++        format!("{}({})", self.name, ps.join(", "))
++    }
++}
++
++fn valid_action(n: &str) -> bool {
++    !n.is_empty() && n.len() <= 48 && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
++}
++
++/// compact JSON text of a parsed value (numbers that are whole print without ".0")
++pub fn json_compact(j: &llm::Json) -> String {
++    match j {
++        llm::Json::Null => "null".into(),
++        llm::Json::Bool(b) => format!("{b}"),
++        llm::Json::Num(n) => num_text(*n),
++        llm::Json::Str(s) => format!("\"{}\"", llm::json_escape(s)),
++        llm::Json::Arr(v) => format!("[{}]", v.iter().map(json_compact).collect::<Vec<_>>().join(",")),
++        llm::Json::Obj(v) => format!("{{{}}}", v.iter().map(|(k, x)| format!("\"{}\":{}", llm::json_escape(k), json_compact(x))).collect::<Vec<_>>().join(",")),
++    }
++}
++
++fn num_text(n: f64) -> String {
++    if n.fract() == 0.0 && n.abs() < 9.0e15 {
++        format!("{}", n as i64)
++    } else {
++        format!("{n}")
++    }
++}
++
++/// value as display text: strings without quotes, everything else compact JSON
++fn json_text(j: &llm::Json) -> String {
++    match j {
++        llm::Json::Str(s) => s.clone(),
++        _ => json_compact(j),
++    }
++}
++
++fn obj_json(kv: &[(String, String)]) -> String {
++    let parts: Vec<String> = kv.iter().map(|(k, v)| format!("\"{}\":{}", llm::json_escape(k), v)).collect();
++    format!("{{{}}}", parts.join(","))
++}
++
++fn kv_set(kv: &mut Vec<(String, String)>, k: &str, v: String) {
++    match kv.iter_mut().find(|(x, _)| x == k) {
++        Some(e) => e.1 = v,
++        None => kv.push((k.to_string(), v)),
++    }
++}
++
++/// app.json -> CApp when it declares "schema": "vibe-app/1" with at least
++/// one valid action; None (= legacy behaviour) otherwise
++pub fn parse_capp(m: &llm::Json) -> Option<CApp> {
++    if m.get("schema")?.as_str()? != CAPP_SCHEMA {
++        return None;
++    }
++    let llm::Json::Arr(list) = m.get("actions")? else {
++        return None;
++    };
++    let mut actions = Vec::new();
++    for a in list {
++        let Some(name) = a.get("name").and_then(|n| n.as_str()).filter(|n| valid_action(n)) else {
++            continue;
++        };
++        let mut params = Vec::new();
++        if let Some(llm::Json::Arr(ps)) = a.get("params") {
++            for p in ps {
++                let Some(pn) = p.get("name").and_then(|n| n.as_str()).filter(|n| valid_action(n)) else {
++                    continue;
++                };
++                params.push(CParam {
++                    name: pn.to_string(),
++                    ty: p.get("type").and_then(|t| t.as_str()).unwrap_or("str").to_string(),
++                    required: matches!(p.get("required"), Some(llm::Json::Bool(true))),
++                    default: p.get("default").map(json_compact),
++                });
++            }
++        }
++        let title = a.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string();
++        actions.push(CAction { name: name.to_string(), title, params });
++    }
++    if actions.is_empty() {
++        return None;
++    }
++    let want = m.get("ui").and_then(|u| u.get("default_action")).and_then(|d| d.as_str()).unwrap_or("");
++    let default_action = if actions.iter().any(|a| a.name == want) { want.to_string() } else { actions[0].name.clone() };
++    Some(CApp { actions, default_action })
++}
++
++/// Args field / 'app run' text -> (action, JSON args) for a vibe-app/1 app.
++///   ""                         default action with its defaults
++///   "<action>"                 that action with its defaults
++///   "<action> {json}"          defaults overridden by the JSON object
++///   "<action> k=v k2=v2"       defaults overridden by k=v (numbers / true / false / null stay literals)
++/// Ok(None): the first word is not an action -> legacy plain argv run.
++pub fn capp_args(c: &CApp, args: &str) -> Result<Option<(String, String)>, String> {
++    let a = args.trim();
++    let (first, rest) = a.split_once(char::is_whitespace).map(|(f, r)| (f, r.trim())).unwrap_or((a, ""));
++    let name = if first.is_empty() { c.default_action.as_str() } else { first };
++    let Some(act) = c.action(name) else {
++        return Ok(None);
++    };
++    let mut kv: Vec<(String, String)> = act.params.iter().filter_map(|p| Some((p.name.clone(), p.default.clone()?))).collect();
++    if rest.starts_with('{') {
++        match llm::parse_json(rest) {
++            Ok(llm::Json::Obj(v)) => {
++                for (k, x) in v {
++                    kv_set(&mut kv, &k, json_compact(&x));
++                }
++            }
++            Ok(_) => return Err("args must be a JSON object".into()),
++            Err(e) => return Err(format!("bad JSON args: {e}")),
++        }
++    } else if !rest.is_empty() {
++        for tok in split_args(rest) {
++            let Some((k, v)) = tok.split_once('=') else {
++                return Err(format!("expected key=value or a JSON object, got '{tok}'"));
++            };
++            if !valid_action(k) {
++                return Err(format!("bad argument name '{k}'"));
++            }
++            let lit = match llm::parse_json(v) {
++                Ok(j @ (llm::Json::Num(_) | llm::Json::Bool(_) | llm::Json::Null)) => json_compact(&j),
++                _ => format!("\"{}\"", llm::json_escape(v)),
++            };
++            kv_set(&mut kv, k, lit);
++        }
++    }
++    Ok(Some((act.name.clone(), obj_json(&kv))))
++}
++
++/// one vibe-app/1 reply (stdout) -> native lines; None if it is not a
++/// vibe-app/1 reply (not JSON, or no boolean "ok") -> caller falls back
++pub fn render_capp(stdout: &str) -> Option<Vec<String>> {
++    let j = llm::parse_json(stdout.trim()).ok()?;
++    let ok = match j.get("ok")? {
++        llm::Json::Bool(b) => *b,
++        _ => return None,
++    };
++    if !ok {
++        let e = j.get("error").map(json_text).unwrap_or_else(|| "unknown error".into());
++        return Some(vec![format!("error: {e}")]);
++    }
++    let mut out = Vec::new();
++    if let Some(llm::Json::Arr(blocks)) = j.get("ui").and_then(|u| u.get("blocks")) {
++        for b in blocks {
++            render_block(b, &mut out);
++        }
++    }
++    if out.is_empty() {
++        match j.get("result") {
++            Some(llm::Json::Obj(v)) => {
++                for (k, x) in v {
++                    out.push(format!("{k}: {}", json_text(x)));
++                }
++            }
++            Some(x) => out.push(json_text(x)),
++            None => {}
++        }
++    }
++    if out.is_empty() {
++        out.push("ok (empty result)".into());
++    }
++    Some(out)
++}
++
++fn cell(j: &llm::Json) -> String {
++    let s = json_text(j).replace(['\n', '\r', '\t'], " ");
++    if s.chars().count() > CAPP_COL_MAX {
++        let mut t: String = s.chars().take(CAPP_COL_MAX - 1).collect();
++        t.push('~');
++        t
++    } else {
++        s
++    }
++}
++
++fn render_block(b: &llm::Json, out: &mut Vec<String>) {
++    let text = |k: &str| b.get(k).map(json_text).unwrap_or_default();
++    match b.get("type").and_then(|t| t.as_str()).unwrap_or("") {
++        "heading" => out.push(format!("== {} ==", text("text"))),
++        "text" => out.extend(text("text").lines().map(|l| l.to_string())),
++        "metrics" => {
++            if let Some(llm::Json::Arr(items)) = b.get("items") {
++                for m in items {
++                    let unit = m.get("unit").map(json_text).filter(|u| !u.is_empty()).map(|u| format!(" {u}")).unwrap_or_default();
++                    let label = m.get("label").map(json_text).unwrap_or_default();
++                    let value = m.get("value").map(json_text).unwrap_or_default();
++                    out.push(format!("{label}: {value}{unit}"));
++                }
++            }
++        }
++        "table" => {
++            let cols: Vec<String> = match b.get("columns") {
++                Some(llm::Json::Arr(c)) => c.iter().map(cell).collect(),
++                _ => Vec::new(),
++            };
++            let rows: Vec<Vec<String>> = match b.get("rows") {
++                Some(llm::Json::Arr(r)) => r
++                    .iter()
++                    .map(|row| match row {
++                        llm::Json::Arr(cs) => cs.iter().map(cell).collect(),
++                        x => vec![cell(x)],
++                    })
++                    .collect(),
++                _ => Vec::new(),
++            };
++            let n = rows.iter().map(|r| r.len()).chain(std::iter::once(cols.len())).max().unwrap_or(0);
++            let mut w = vec![0usize; n];
++            for r in std::iter::once(&cols).chain(rows.iter().take(CAPP_TABLE_ROWS)) {
++                for (i, c) in r.iter().enumerate() {
++                    w[i] = w[i].max(c.chars().count());
++                }
++            }
++            let line = |r: &Vec<String>| {
++                let cs: Vec<String> = (0..n).map(|i| format!("{:<width$}", r.get(i).map(|s| s.as_str()).unwrap_or(""), width = w[i])).collect();
++                cs.join(" | ").trim_end().to_string()
++            };
++            if !cols.is_empty() {
++                out.push(line(&cols));
++                out.push(w.iter().map(|x| "-".repeat(*x)).collect::<Vec<_>>().join("-+-"));
++            }
++            for r in rows.iter().take(CAPP_TABLE_ROWS) {
++                out.push(line(r));
++            }
++            if rows.len() > CAPP_TABLE_ROWS {
++                out.push(format!("... {} more rows", rows.len() - CAPP_TABLE_ROWS));
++            }
++        }
++        "form" => {
++            let fields: Vec<String> = match b.get("fields") {
++                Some(llm::Json::Arr(f)) => f.iter().filter_map(|x| x.get("name").and_then(|n| n.as_str()).map(|s| s.to_string())).collect(),
++                _ => Vec::new(),
++            };
++            let submit = text("submit");
++            out.push(format!("[next] {}: {} {}", if submit.is_empty() { "run" } else { submit.as_str() }, text("action"), fields.iter().map(|f| format!("{f}=..")).collect::<Vec<_>>().join(" ")).trim_end().to_string());
++        }
++        other => out.push(format!("[{}] {}", if other.is_empty() { "block" } else { other }, json_compact(b))),
++    }
++}
++
++/// what the Apps window shows after 'app open' of a vibe-app/1 app (no run)
++pub fn capp_overview(name: &str, c: &CApp) -> Vec<String> {
++    let mut v = vec![format!("{name}: {CAPP_SCHEMA} app with {} action(s) - type '<action> {{json}}' or '<action> k=v' in Args, Enter = Run", c.actions.len())];
++    for a in &c.actions {
++        let mark = if a.name == c.default_action { "*" } else { " " };
++        let title = if a.title.is_empty() { String::new() } else { format!(" - {}", a.title) };
++        v.push(format!("{mark} {}{title}", a.signature()));
++    }
++    v
++}
++
+ // ---------------------------------------------------------------- shared state
+ 
+ pub struct AppsState {
+@@ -808,8 +1141,19 @@
+         }
+     }
+ 
++    /// Args text for the next action of the selected vibe-app/1 app
++    /// ("Action" button): '<next action> <its defaults>'
++    pub fn next_action_args(&self, current: &str) -> Option<String> {
++        let c = self.selected()?.capp.as_ref()?;
++        let cur = current.split_whitespace().next().unwrap_or("");
++        let i = c.actions.iter().position(|a| a.name == cur).map(|i| (i + 1) % c.actions.len()).unwrap_or(0);
++        let a = &c.actions[i];
++        let d = a.defaults_json();
++        Some(if d == "{}" { a.name.clone() } else { format!("{} {d}", a.name) })
++    }
++
+     pub fn list_line(&self) -> String {
+-        let names: Vec<String> = self.apps.iter().map(|a| format!("{} [{}]", a.name, a.kind.label())).collect();
++        let names: Vec<String> = self.apps.iter().map(|a| format!("{} [{}]", a.name, a.label())).collect();
+         format!("apps ({}): {}", self.apps.len(), if names.is_empty() { "-".to_string() } else { names.join(", ") })
+     }
+ }
+@@ -851,20 +1195,53 @@
+         s.status = format!("Running {name} {args} ...");
+         a
+     };
+-    let argv = split_args(args);
++    // vibe-app/1: '<action> [json | k=v]' -> --vibe-call; anything else -> legacy argv
++    let call = match app.capp.as_ref().map(|c| capp_args(c, args)) {
++        Some(Ok(Some(x))) => Some(x),
++        Some(Err(e)) => {
++            let mut s = st.lock().unwrap();
++            s.running = false;
++            s.status = format!("{name}: bad arguments");
++            s.output = vec![format!("$ {} {}", app.name, args).trim_end().to_string(), format!("error: {e}")];
++            return format!("app run {name}: bad arguments: {e}");
++        }
++        _ => None,
++    };
++    let argv = match &call {
++        Some((act, json)) => vec!["--vibe-call".to_string(), act.clone(), "--args".to_string(), json.clone()],
++        None => split_args(args),
++    };
+     let r = run_app(&app, &argv, RUN_TIMEOUT_MS);
+-    let mut lines = vec![format!("$ {} {}", app.name, args).trim_end().to_string()];
+-    for l in r.stdout.lines().take(400) {
+-        lines.push(l.to_string());
+-    }
+-    if !r.stderr.trim().is_empty() {
+-        lines.push("[stderr]".into());
+-        for l in r.stderr.lines().take(200) {
+-            lines.push(l.to_string());
++    let rendered = match &call {
++        Some(_) if r.error.is_none() && !r.timed_out && r.signal.is_none() => render_capp(&r.stdout),
++        _ => None,
++    };
++    let (lines, summary) = match (&call, rendered) {
++        (Some((act, json)), Some(body)) => {
++            let mut lines = vec![format!("$ {} {act} {json}", app.name)];
++            lines.extend(body.iter().cloned());
++            if !r.stderr.trim().is_empty() {
++                lines.push("[stderr]".into());
++                lines.extend(r.stderr.lines().take(200).map(|l| l.to_string()));
++            }
++            lines.push(format!("[{} | {CAPP_SCHEMA} {act}]", r.status()));
++            (lines, format!("app run {}: {} | {}", name, r.status(), one_line(&body.join("\n"), 600)))
++        }
++        _ => {
++            let mut lines = vec![format!("$ {} {}", app.name, args).trim_end().to_string()];
++            for l in r.stdout.lines().take(400) {
++                lines.push(l.to_string());
++            }
++            if !r.stderr.trim().is_empty() {
++                lines.push("[stderr]".into());
++                for l in r.stderr.lines().take(200) {
++                    lines.push(l.to_string());
++                }
++            }
++            lines.push(format!("[{}]", r.status()));
++            (lines, format!("app run {}: {} | {}", name, r.status(), one_line(&(r.stdout.clone() + &r.stderr), 600)))
+         }
+-    }
+-    lines.push(format!("[{}]", r.status()));
+-    let summary = format!("app run {}: {} | {}", name, r.status(), one_line(&(r.stdout.clone() + &r.stderr), 600));
++    };
+     let mut s = st.lock().unwrap();
+     s.running = false;
+     s.status = format!("{name}: {}", r.status());
+@@ -937,7 +1314,7 @@
+             s.refresh();
+             let mut v = vec![s.list_line()];
+             for x in &s.apps {
+-                v.push(format!("  {} [{}] {}", x.name, x.kind.label(), x.location()));
++                v.push(format!("  {} [{}] {}", x.name, x.label(), x.location()));
+             }
+             v
+         }
+@@ -957,10 +1334,14 @@
+                 }
+                 s.want_focus = true;
+                 let a = s.selected().cloned().unwrap();
+-                s.status = format!("opened {} [{}]", a.name, a.kind.label());
+-                let auto = s.autorun && a.kind.runnable() && !a.daemon && a.entry.is_some() && !s.running;
++                s.status = format!("opened {} [{}]", a.name, a.label());
++                // vibe-app/1 apps are not test-run on open: the window lists their actions instead
++                let auto = s.autorun && a.kind.runnable() && !a.daemon && a.entry.is_some() && !s.running && a.capp.is_none();
++                if let Some(c) = &a.capp {
++                    s.output = capp_overview(&a.name, c);
++                }
+                 (
+-                    format!("app open {}: [{}] {} parts={} {}", a.name, a.kind.label(), a.location(), s.parts.len(), if auto { "(test run without args)" } else { "" }),
++                    format!("app open {}: [{}] {} parts={} {}", a.name, a.label(), a.location(), s.parts.len(), if auto { "(test run without args)" } else { "" }),
+                     auto,
+                 )
+             };
+@@ -984,7 +1365,7 @@
+             Some((n, p, i)) => vec![edit_shared(st, ep, &n, &p, &i)],
+             None => vec!["usage: app edit <name> [part]: <instruction>".into()],
+         },
+-        _ => vec!["usage: app list | app open <name> | app run <name> [args] | app refresh | app edit <name> [part]: <text>".into()],
++        _ => vec!["usage: app list | app open <name> | app run <name> [args | <action> [json-args]] | app refresh | app edit <name> [part]: <text>".into()],
+     }
+ }
+ 
+@@ -1123,6 +1504,199 @@
+         let _ = std::fs::remove_dir_all(&d);
+     }
+ 
++    // ------------------------------------------------ vibe-app/1 tests
++
++    pub const CAPP_JSON: &str = r#"{"schema": "vibe-app/1", "id": "fakec", "name": "Fake C", "version": "1.0.0", "kind": "c", "binary": "fakec",
++ "actions": [
++  {"name": "is_prime", "title": "Test n", "params": [{"name": "n", "type": "int", "required": true}]},
++  {"name": "list", "title": "List", "params": [{"name": "limit", "type": "int", "default": 100}, {"name": "show", "type": "int", "default": 5}]},
++  {"name": "fail", "params": []}, {"name": "raw", "params": []}, {"name": "result", "params": []}, {"name": "bad name!", "params": []}],
++ "ui": {"title": "Fake C", "default_action": "list"}}"#;
++
++    /// stand-in for a vibe_app.h binary: a POSIX sh script (argv only, no shell is used by the runner)
++    pub const CAPP_SH: &str = r##"#!/bin/sh
++[ "$1" = "--vibe-call" ] || { echo "plain legacy output $*"; exit 0; }
++printf '%s' "$4" > last_args
++case "$2" in
++  is_prime) echo '{"ok":true,"result":{"n":97,"is_prime":true},"ui":{"blocks":[{"type":"heading","text":"Primality"},{"type":"metrics","items":[{"label":"n","value":97},{"label":"Is prime","value":"yes"},{"label":"Time","value":0.5,"unit":"ms"}]}]}}' ;;
++  list) echo '{"ok":true,"result":{"count":3},"ui":{"blocks":[{"type":"text","text":"first primes"},{"type":"table","columns":["#","prime"],"rows":[[1,2],[2,3],[3,5]]},{"type":"form","action":"is_prime","submit":"Test","fields":[{"name":"n","type":"int"}]}]}}' ;;
++  fail) echo '{"ok":false,"error":"missing required argument '"'"'n'"'"'"}'; exit 1 ;;
++  raw) echo "this is not json" ;;
++  result) echo '{"ok":true,"result":{"sum":42,"name":"x"}}' ;;
++  *) echo '{"ok":false,"error":"unknown action"}'; exit 2 ;;
++esac
++"##;
++
++    pub fn capp_root(tag: &str) -> PathBuf {
++        use std::os::unix::fs::PermissionsExt;
++        let d = temp_root(tag);
++        let a = d.join("fakec");
++        std::fs::create_dir_all(&a).unwrap();
++        std::fs::write(a.join("app.json"), CAPP_JSON).unwrap();
++        std::fs::write(a.join("fakec"), CAPP_SH).unwrap();
++        std::fs::set_permissions(a.join("fakec"), std::fs::Permissions::from_mode(0o755)).unwrap();
++        // same script, legacy app.json (no schema) -> must behave exactly like before
++        let l = d.join("legacyc");
++        std::fs::create_dir_all(&l).unwrap();
++        std::fs::write(l.join("app.json"), r#"{"name": "legacyc", "kind": "c", "built": "2026-12-12 23:12:28", "build_s": 0.85}"#).unwrap();
++        std::fs::write(l.join("legacyc"), CAPP_SH).unwrap();
++        std::fs::set_permissions(l.join("legacyc"), std::fs::Permissions::from_mode(0o755)).unwrap();
++        d
++    }
++
++    #[test]
++    fn capp_detection_requires_schema_and_actions() {
++        let m = llm::parse_json(CAPP_JSON).unwrap();
++        let c = parse_capp(&m).expect("vibe-app/1 detected");
++        let names: Vec<&str> = c.actions.iter().map(|a| a.name.as_str()).collect();
++        assert_eq!(names, vec!["is_prime", "list", "fail", "raw", "result"], "invalid action names are skipped");
++        assert_eq!(c.default_action, "list");
++        assert_eq!(c.action("list").unwrap().defaults_json(), r#"{"limit":100,"show":5}"#);
++        assert_eq!(c.action("is_prime").unwrap().signature(), "is_prime(n:int!)");
++        assert_eq!(c.action("list").unwrap().signature(), "list(limit:int=100, show:int=5)");
++        for bad in [
++            r#"{"name": "x", "kind": "c"}"#,
++            r#"{"schema": "vibe-app/2", "actions": [{"name": "a"}]}"#,
++            r#"{"schema": "vibe-app/1", "actions": []}"#,
++            r#"{"schema": "vibe-app/1"}"#,
++            r#"{"schema": 1, "actions": [{"name": "a"}]}"#,
++        ] {
++            assert!(parse_capp(&llm::parse_json(bad).unwrap()).is_none(), "{bad}");
++        }
++        // default_action that does not exist -> first action
++        let m2 = llm::parse_json(r#"{"schema": "vibe-app/1", "actions": [{"name": "a"}, {"name": "b"}], "ui": {"default_action": "zz"}}"#).unwrap();
++        assert_eq!(parse_capp(&m2).unwrap().default_action, "a");
++    }
++
++    #[test]
++    fn capp_discovery_and_labels_keep_legacy_apps_unchanged() {
++        let d = capp_root("capp-disc");
++        let v = discover(&d);
++        let names: Vec<&str> = v.iter().map(|a| a.name.as_str()).collect();
++        assert_eq!(names, vec!["cdemo", "fakec", "legacyc", "mathpy", "uhr"]);
++        let f = &v[1];
++        assert!(f.capp.is_some() && f.kind == AppKind::Native);
++        assert_eq!(f.entry.as_deref(), Some(d.join("fakec").join("fakec").as_path()), "binary from app.json");
++        assert_eq!(f.label(), "static ELF, vibe-app/1");
++        for a in v.iter().filter(|a| a.name != "fakec") {
++            assert!(a.capp.is_none(), "{} must stay legacy", a.name);
++            assert_eq!(a.label(), a.kind.label());
++        }
++        let st = shared(d.to_str().unwrap());
++        st.lock().unwrap().autorun = false;
++        assert_eq!(command(&st, None, "list")[0], "apps (5): cdemo [static ELF], fakec [static ELF, vibe-app/1], legacyc [static ELF], mathpy [python], uhr [web]");
++        // a binary name with a path in it is refused (stays inside the app folder)
++        let e = d.join("escape");
++        std::fs::create_dir_all(&e).unwrap();
++        std::fs::write(e.join("app.json"), r#"{"schema": "vibe-app/1", "kind": "c", "binary": "../fakec/fakec", "actions": [{"name": "a"}]}"#).unwrap();
++        std::fs::write(e.join("main.c"), "int main(void){return 0;}\n").unwrap();
++        let ea = load_app(&e).unwrap();
++        assert!(ea.entry.is_none(), "{:?}", ea.entry);
++        let _ = std::fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn capp_args_defaults_json_kv_and_legacy_fallback() {
++        let c = parse_capp(&llm::parse_json(CAPP_JSON).unwrap()).unwrap();
++        let ok = |s: &str| capp_args(&c, s).unwrap().unwrap();
++        assert_eq!(ok(""), ("list".into(), r#"{"limit":100,"show":5}"#.into()));
++        assert_eq!(ok("list"), ("list".into(), r#"{"limit":100,"show":5}"#.into()));
++        assert_eq!(ok(r#"list {"limit": 10}"#), ("list".into(), r#"{"limit":10,"show":5}"#.into()));
++        assert_eq!(ok(r#"is_prime {"n": 97}"#), ("is_prime".into(), r#"{"n":97}"#.into()));
++        assert_eq!(ok("is_prime n=97"), ("is_prime".into(), r#"{"n":97}"#.into()));
++        assert_eq!(ok(r#"list show=2 tag='a"b' flag=true"#), ("list".into(), r#"{"limit":100,"show":2,"tag":"a\"b","flag":true}"#.into()));
++        assert_eq!(ok("is_prime"), ("is_prime".into(), "{}".into()), "missing required args are reported by the app itself");
++        // not an action -> legacy argv
++        assert_eq!(capp_args(&c, "sum 1 2").unwrap(), None);
++        assert!(capp_args(&c, "list {bad").unwrap_err().starts_with("bad JSON args"));
++        assert!(capp_args(&c, "list [1]").is_err());
++        assert!(capp_args(&c, "list limit").unwrap_err().contains("key=value"));
++    }
++
++    #[test]
++    fn capp_render_blocks_errors_and_non_json() {
++        let r = render_capp(r#"{"ok":true,"result":{"n":97},"ui":{"blocks":[{"type":"heading","text":"Primality"},{"type":"metrics","items":[{"label":"n","value":97},{"label":"Is prime","value":"yes"},{"label":"Time","value":0.5,"unit":"ms"}]}]}}"#).unwrap();
++        assert_eq!(r, vec!["== Primality ==", "n: 97", "Is prime: yes", "Time: 0.5 ms"]);
++        let r = render_capp(r##"{"ok":true,"ui":{"blocks":[{"type":"text","text":"a\nb"},{"type":"table","columns":["#","prime"],"rows":[[1,2],[10,29]]},{"type":"form","action":"is_prime","submit":"Test","fields":[{"name":"n"}]}]}}"##).unwrap();
++        assert_eq!(r, vec!["a", "b", "#  | prime", "---+------", "1  | 2", "10 | 29", "[next] Test: is_prime n=.."]);
++        assert_eq!(render_capp(r#"{"ok":false,"error":"missing required argument 'n'"}"#).unwrap(), vec!["error: missing required argument 'n'"]);
++        assert_eq!(render_capp(r#"{"ok":true,"result":{"sum":42,"name":"x","big":600851475143}}"#).unwrap(), vec!["sum: 42", "name: x", "big: 600851475143"]);
++        assert_eq!(render_capp(r#"{"ok":true,"ui":{"blocks":[{"type":"chart","x":1}]}}"#).unwrap(), vec![r#"[chart] {"type":"chart","x":1}"#]);
++        assert_eq!(render_capp(r#"{"ok":true}"#).unwrap(), vec!["ok (empty result)"]);
++        // long tables are capped
++        let rows: Vec<String> = (0..250).map(|i| format!("[{i}]")).collect();
++        let r = render_capp(&format!(r#"{{"ok":true,"ui":{{"blocks":[{{"type":"table","columns":["i"],"rows":[{}]}}]}}}}"#, rows.join(","))).unwrap();
++        assert_eq!(r.len(), 2 + 200 + 1);
++        assert_eq!(r.last().unwrap(), "... 50 more rows");
++        // not a vibe-app/1 reply -> None (caller falls back to plain stdout)
++        for s in ["hi", "", "42", r#"{"result": 1}"#, r#"{"ok": "yes"}"#, "[1,2]", "{broken"] {
++            assert!(render_capp(s).is_none(), "{s}");
++        }
++    }
++
++    #[test]
++    fn capp_run_open_and_fallbacks_end_to_end() {
++        let d = capp_root("capp-run");
++        let st = shared(d.to_str().unwrap());
++        st.lock().unwrap().autorun = false;
++        // open: action overview, no process started
++        let o = command(&st, None, "open fakec");
++        assert!(o[0].starts_with("app open fakec: [static ELF, vibe-app/1]") && !o[0].contains("test run"), "{o:?}");
++        {
++            let s = st.lock().unwrap();
++            assert!(s.output[0].starts_with("fakec: vibe-app/1 app with 5 action(s)"), "{:?}", s.output);
++            assert_eq!(s.output[1], "  is_prime(n:int!) - Test n");
++            assert_eq!(s.output[2], "* list(limit:int=100, show:int=5) - List");
++            assert!(!d.join("fakec").join("last_args").exists(), "open must not run the app");
++            assert_eq!(s.next_action_args(""), Some("is_prime".into()));
++            assert_eq!(s.next_action_args("is_prime n=3"), Some(r#"list {"limit":100,"show":5}"#.into()));
++            assert_eq!(s.next_action_args("result"), Some("is_prime".into()));
++        }
++        // action call -> argv --vibe-call is_prime --args {"n":97}, rendered natively
++        let r = command(&st, None, r#"run fakec is_prime {"n": 97}"#);
++        assert!(r[0].starts_with("app run fakec: exit=0 in ") && r[0].contains("Is prime: yes"), "{r:?}");
++        assert_eq!(std::fs::read_to_string(d.join("fakec").join("last_args")).unwrap(), r#"{"n":97}"#);
++        {
++            let s = st.lock().unwrap();
++            assert_eq!(s.output[0], r#"$ fakec is_prime {"n":97}"#);
++            assert_eq!(&s.output[1..5], &["== Primality ==", "n: 97", "Is prime: yes", "Time: 0.5 ms"]);
++            assert!(s.output[5].starts_with("[exit=0 in ") && s.output[5].ends_with("| vibe-app/1 is_prime]"), "{:?}", s.output);
++        }
++        // empty args -> default action with defaults
++        command(&st, None, "run fakec");
++        assert_eq!(std::fs::read_to_string(d.join("fakec").join("last_args")).unwrap(), r#"{"limit":100,"show":5}"#);
++        assert_eq!(st.lock().unwrap().output[2], "# | prime");
++        // ok:false -> error line (exit 1 kept in the status)
++        let r = command(&st, None, "run fakec fail");
++        assert!(r[0].contains("exit=1") && r[0].contains("error: missing required argument 'n'"), "{r:?}");
++        // non-JSON reply -> identical to the legacy plain-stdout output
++        command(&st, None, "run fakec raw");
++        {
++            let s = st.lock().unwrap();
++            assert_eq!(s.output[0], "$ fakec raw");
++            assert_eq!(s.output[1], "this is not json");
++            assert!(s.output[2].starts_with("[exit=0 in ") && !s.output[2].contains("vibe-app"), "{:?}", s.output);
++        }
++        // first word is not an action -> plain argv (legacy), no --vibe-call
++        command(&st, None, "run fakec sum 1 2");
++        assert_eq!(st.lock().unwrap().output[1], "plain legacy output sum 1 2");
++        // bad JSON args -> error, app not started
++        let r = command(&st, None, "run fakec list {oops");
++        assert!(r[0].contains("bad arguments"), "{r:?}");
++        assert!(!st.lock().unwrap().running);
++        // legacy app.json (no schema), same script: exactly the old behaviour
++        command(&st, None, r#"run legacyc is_prime {"n": 97}"#);
++        {
++            let s = st.lock().unwrap();
++            assert_eq!(s.output[0], r#"$ legacyc is_prime {"n": 97}"#);
++            // legacy quote handling of split_args (unchanged): the quotes are removed
++            assert_eq!(s.output[1], "plain legacy output is_prime {n: 97}");
++            assert!(s.output[2].starts_with("[exit=0 in "));
++            assert_eq!(s.output.len(), 3);
++        }
++        let _ = std::fs::remove_dir_all(&d);
++    }
++
+     #[test]
+     fn run_timeout_kills() {
+         let d = temp_root("to");
+--- a/src/apps_ui.rs
++++ b/src/apps_ui.rs
+@@ -2,6 +2,9 @@
+ //! output, Parts inspector with line numbers and the inline per-part
+ //! "Edit / Fix Part with Agent" editor. Rendering + input only; the data
+ //! lives in apps::AppsState (shared with the engine / UDP 'app open').
++//! vibe-app/1 C micro-apps get an "Action" button (cycles the actions and
++//! pre-fills Args with '<action> {defaults}'); their JSON replies arrive
++//! already rendered as native lines (apps::render_capp).
+ 
+ use crate::apps::{AppKind, APP_HOST, APP_PORT};
+ use crate::desktop::{
+@@ -28,6 +31,8 @@
+ pub struct AppsLayout {
+     pub refresh: Rect,
+     pub open_browser: Rect,
++    /// vibe-app/1 only: next action -> Args
++    pub action: Rect,
+     pub list: Rect,
+     pub header: Rect,
+     pub args: Rect,
+@@ -98,7 +103,8 @@
+         let parts = Rect::new(rx, py, pw, ph);
+         let code = Rect::new(rx + pw + 6, py, (rw - pw - 6).max(40), ph);
+         let open_browser = Rect::new(header.x + header.w - 150, header.y + 4, 146, 22);
+-        AppsLayout { refresh, open_browser, list, header, args, run, output, parts, code, edit, send }
++        let action = Rect::new(open_browser.x - 124, header.y + 4, 118, 22);
++        AppsLayout { refresh, open_browser, action, list, header, args, run, output, parts, code, edit, send }
+     }
+ 
+     fn apps_list_rows(&self) -> usize {
+@@ -168,6 +174,14 @@
+             }
+             return None;
+         }
++        if l.action.contains(x, y) {
++            let next = self.apps.lock().ok().and_then(|s| s.next_action_args(&self.apps_ui.args));
++            if let Some(n) = next {
++                self.apps_ui.args = n;
++                self.apps_ui.field = 0;
++                return None;
++            }
++        }
+         if l.list.contains(x, y) && y >= l.list.y + 24 {
+             let i = self.apps_ui.list_top + ((y - l.list.y - 24) / ROW) as usize;
+             self.apps_select(i);
+@@ -310,7 +324,7 @@
+         match s.selected() {
+             Some(a) => {
+                 let nw = c.text_clip(h.x + 8, h.y + 2, &a.name, 0xffffff, &BIG, h.w / 2);
+-                let badge = format!("[{}]", a.kind.label());
++                let badge = format!("[{}]", a.label());
+                 c.text(h.x + 16 + nw, h.y + 7, &badge, ACCENT_L, &SMALL);
+                 let loc = match a.kind {
+                     AppKind::Web => format!("Live URL: {}", a.location()),
+@@ -331,11 +345,16 @@
+         if s.selected().is_some() {
+             button(c, l.open_browser, "Open in Browser", hot(l.open_browser), rgb(0x0e, 0x74, 0x90));
+         }
++        let capp = s.selected().and_then(|a| a.capp.clone());
++        if capp.is_some() {
++            button(c, l.action, "Action >", hot(l.action), rgb(0x6d, 0x28, 0xd9));
++        }
+ 
+         // Run / Use bar
+         c.text(l.args.x - 6 * SMALL.w, l.args.y + 5, "Args:", TEXT_DIM, &SMALL);
+         let is_web = s.selected().map(|a| a.kind == AppKind::Web).unwrap_or(false);
+-        let hint = if is_web { "web app: open the Live URL in a browser" } else { "arguments, e.g. sum 17 25 58  (Enter = Run)" };
++        let capp_hint = capp.as_ref().and_then(|cp| cp.action(&cp.default_action)).map(|a| format!("<action> [json | k=v], e.g. {} {}  (Enter = Run, Action > = next)", a.name, a.defaults_json()));
++        let hint = if is_web { "web app: open the Live URL in a browser" } else { capp_hint.as_deref().unwrap_or("arguments, e.g. sum 17 25 58  (Enter = Run)") };
+         self.draw_input(c, l.args, &self.apps_ui.args, active && self.apps_ui.field == 0, hint);
+         let run_lab = if s.running { "Running" } else { "Run" };
+         button(c, l.run, run_lab, hot(l.run), if s.running { rgb(0x0e, 0x74, 0x90) } else { rgb(0x15, 0x80, 0x3d) });
+@@ -351,6 +370,8 @@
+         for (k, line) in s.output.iter().skip(start).enumerate() {
+             let col = if line.starts_with("[CRASHED") || line.starts_with("[TIMEOUT") || line.starts_with("error") {
+                 rgb(0xf8, 0x71, 0x71)
++            } else if line.starts_with("== ") {
++                ACCENT_L
+             } else if line.starts_with('[') || line.starts_with('$') || line.starts_with('>') {
+                 TEXT_DIM
+             } else {
+@@ -359,7 +380,13 @@
+             c.text_clip(o.x + 6, o.y + 4 + k as i32 * ROW, &line.replace('\t', "    "), col, &SMALL, o.w - 12 - 8 * SMALL.w);
+         }
+         if s.output.is_empty() {
+-            let msg = if is_web { "(no preview)" } else { "Press Run (or Enter) to run the app with the given args" };
++            let msg = if is_web {
++                "(no preview)"
++            } else if capp.is_some() {
++                "vibe-app/1 app: Action > picks an action, Run (or Enter) calls it"
++            } else {
++                "Press Run (or Enter) to run the app with the given args"
++            };
+             c.text_clip(o.x + 6, o.y + 4, msg, TEXT_MUTED, &SMALL, o.w - 12);
+         }
+ 
+@@ -525,6 +552,38 @@
+         let _ = std::fs::remove_dir_all(&root);
+     }
+ 
++    #[test]
++    fn capp_action_button_cycles_actions_and_runs() {
++        let root = crate::apps::tests::capp_root("ui-capp");
++        let mut dk = Desktop::new(1280, 720);
++        dk.apps = crate::apps::shared(root.to_str().unwrap());
++        dk.apps.lock().unwrap().autorun = false;
++        dk.open_apps();
++        let l = dk.apps_layout();
++        // second row: fakec (vibe-app/1)
++        dk.click(l.list.x + 20, l.list.y + 24 + 18 + 4);
++        assert_eq!(dk.apps.lock().unwrap().selected().unwrap().name, "fakec");
++        assert_eq!(dk.click(l.action.x + 5, l.action.y + 5), None);
++        assert_eq!(dk.apps_ui.args, "is_prime");
++        dk.click(l.action.x + 5, l.action.y + 5);
++        assert_eq!(dk.apps_ui.args, r#"list {"limit":100,"show":5}"#);
++        assert_eq!(dk.key(Key::Enter), Some(Action::App(r#"app run fakec list {"limit":100,"show":5}"#.into())));
++        // a legacy app ignores the Action area (no button drawn, args unchanged)
++        dk.click(l.list.x + 20, l.list.y + 24 + 2 * 18 + 4);
++        assert_eq!(dk.apps.lock().unwrap().selected().unwrap().name, "legacyc");
++        dk.apps_ui.args = "x".into();
++        dk.click(l.action.x + 5, l.action.y + 5);
++        assert_eq!(dk.apps_ui.args, "x");
++        // render with a rendered vibe-app/1 reply in the output box
++        dk.click(l.list.x + 20, l.list.y + 24 + 18 + 4);
++        let _ = crate::apps::command(&dk.apps, None, "run fakec is_prime n=97");
++        let mut c = crate::desktop::Canvas::new(1280, 720);
++        dk.render(&mut c, &crate::desktop::Model::empty());
++        assert_ne!(c.get(l.action.x + 2, l.action.y + 2), c.get(5, 5), "Action button drawn");
++        assert_ne!(c.get(l.output.x + 2, l.output.y + 2), c.get(5, 5));
++        let _ = std::fs::remove_dir_all(&root);
++    }
++
+     #[test]
+     fn render_apps_window_smoke() {
+         let (mut dk, root) = desk_with_apps("ui-render");
